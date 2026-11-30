@@ -110,7 +110,7 @@ function relTime(iso: string): string {
 }
 .conv__new {
   position: sticky;
-  top: 69px;
+  top: var(--topbar-h);
   z-index: 5;
   display: flex;
   align-items: center;
@@ -145,9 +145,10 @@ function relTime(iso: string): string {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  /* 顶部让出「新对话」按钮高度（81 + 40 + 16）：列表首项从按钮下方开始，
-   * 滚动时文字向上滚出、消失在按钮后方——不再穿入顶栏磨砂区（0~69px 仍保留该效果） */
-  padding-top: 137px;
+  /* 顶部让出「新对话」按钮高度（顶栏 + 12px 间距 + 按钮约 40px + 16px 余量）：
+   * 列表首项从按钮下方开始，滚动时文字向上滚出、消失在按钮后方——不再穿入顶栏磨砂区
+   * （0~--topbar-h 仍保留该效果） */
+  padding-top: calc(var(--topbar-h) + 68px);
   padding-right: 2px;
   /* 隐藏滚动条 */
   scrollbar-width: none;
@@ -168,12 +169,12 @@ function relTime(iso: string): string {
   text-align: center;
   line-height: 1.8;
 }
-/* absolute 恒定钉在顶栏下缘（69px 顶栏 + 12px 间距 = top 81）：
+/* absolute 恒定钉在顶栏下缘（--topbar-h 顶栏 + 12px 间距）：
  * 「一直在顶部」且不随列表滚动——sticky 方案会让按钮浮在滚动的列表文字上，被否掉；
- * 81 > 顶栏 69，不在磨砂区内，文字清晰。列表滚动容器 padding-top 让出按钮高度 */
+ * 钉位在磨砂区之下，文字清晰。列表滚动容器 padding-top 让出按钮高度 */
 .conv__new {
   position: absolute;
-  top: 81px;
+  top: calc(var(--topbar-h) + 12px);
   left: 12px;
   right: 12px;
   z-index: 5;
