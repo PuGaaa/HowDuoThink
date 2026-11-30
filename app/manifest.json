@@ -15,8 +15,8 @@
 	"web": {
 		"title": "好多星 HowDuoThink",
 		"router": {
-			"mode": "history",
-			"base": "/"
+			"mode": "hash",
+			"base": "./"
 		},
 		"devServer": {
 			"port": 5173,
@@ -29,13 +29,13 @@
 	"app-ios": {
 		"distribute": {
 			"icons": {
-				"appstore": "/Users/bucida/Desktop/moooooz/think/design/app_logo.png"
+				"appstore": "/Users/bucida/Desktop/桌面 - Unknown/moooooz/think/design/app_logo.png"
 			},
 			"privacyDescription": {
 				"NSPhotoLibraryAddUsageDescription": "需要您的同意，才能保存传播海报到相册"
 			},
 			"splashScreens": {
-				"storyboard": "/Users/bucida/Desktop/moooooz/think/design/CustomStoryboard/splash-storyboard.zip"
+				"storyboard": "/Users/bucida/Desktop/桌面 - Unknown/moooooz/think/design/CustomStoryboard/splash-storyboard.zip"
 			}
 		}
 	}

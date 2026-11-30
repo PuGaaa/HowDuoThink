@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # server/ 入 sys.
 from core import config, db, security  # noqa: E402
 
 DEFAULT_PHONE = "13800000001"
-DEFAULT_PASSWORD = "HduReview2026"  # 仅供测试的内置默认密码；正式演示前可用 --password 覆盖
+DEFAULT_PASSWORD = "qwer1234"  # 仅供测试的内置默认密码；正式演示前可用 --password 覆盖
 SEED_NAME = "审核演示账号"
 _PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
 

@@ -190,7 +190,7 @@ useHead({ title: "AI 排错 · 好多星社区" });
   flex-direction: column;
   /* 顶部让位由 .list 的负 margin + padding 承担（滚动容器顶到视口顶，内容穿顶栏磨砂）；
    * 右侧 padding 收窄到 8px：滚动条贴窗口右缘；内容列本身居中，与滚动条天然有距离 */
-  padding: 100px 8px 0 20px;
+  padding: calc(var(--topbar-h) + 31px) 8px 0 20px;
 }
 .composer-col {
   flex: none;
@@ -205,7 +205,7 @@ useHead({ title: "AI 排错 · 好多星社区" });
   .ai__sessions {
     display: inline-flex;
     position: fixed;
-    top: 82px;
+    top: calc(var(--topbar-h) + 13px);
     left: 14px;
     z-index: 30;
     align-items: center;
@@ -253,21 +253,22 @@ useHead({ title: "AI 排错 · 好多星社区" });
       var(--glass-inset);
   }
   .ai__chat {
-    /* 移动端顶栏同样悬浮：消息区避开 69px 顶垫，滚过时被磨砂透出 */
-    padding: 69px 16px 0 14px;
+    /* 移动端顶栏同样悬浮：消息区避开顶垫，滚过时被磨砂透出 */
+    padding: var(--topbar-h) 16px 0 14px;
   }
 }
 </style>
 
 <!-- 非 scoped：/ai 全屏化需穿透壳层（.shell/.main/.footer 不带本页 data-v 属性）。
-     69px 为顶栏实高（顶栏高度变化时同步所有出现处）。内容上移 69px 钻到顶栏底下：
-     顶栏是 backdrop-filter 磨砂玻璃，列表/消息滚过时被模糊透出（ChatGPT 同款），
-     故 shell 从视口顶开始占满 100dvh，顶栏悬浮其上。 -->
+     --topbar-h 为顶栏实高（main.css :root 定义，.topbar--full 已钉死同值）。内容上移顶栏高
+     钻到顶栏底下：顶栏是 backdrop-filter 磨砂玻璃，列表/消息滚过时被模糊透出（ChatGPT 同款），
+     故 shell 从视口顶开始占满 100dvh（先写 100vh 供不支持 dvh 的旧内核回退），顶栏悬浮其上。 -->
 <style>
 .shell:has(.ai) {
   max-width: none;
   padding: 0;
-  margin-top: -69px;
+  margin-top: calc(-1 * var(--topbar-h));
+  height: 100vh;
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -291,6 +292,13 @@ useHead({ title: "AI 排错 · 好多星社区" });
 .topbar--full:has(~ .shell .ai) .topbar__inner {
   max-width: 100vw;
   padding: 18px 24px;
+}
+/* ≤600px 与全站顶栏内边距（16px）对齐：原规则特异性更高会压过 main.css 的移动端覆盖 */
+@media (max-width: 600px) {
+  .topbar--full:has(~ .shell .ai) .topbar__inner {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
 }
 /* 过渡声明放全站常驻 main.css——页面级样式块在离开 /ai 时会被 Nuxt 移除，
    transition 声明随之消失，max-width 跳变就发生在无 transition 的瞬间（动画必失） */

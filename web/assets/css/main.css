@@ -27,6 +27,9 @@
   --red: #e86a6a;
   --red-soft: #fdeded;
   --edge-cream: #d9d9e0;
+  /* 顶栏总高（18px 上下内边距 + 32px 内容行 + 1px 下边框）。
+   * /ai 全屏布局与 AI 组件的让位/钉位全部引用本变量；改顶栏内边距或头像尺寸时必须同步 */
+  --topbar-h: 69px;
 }
 * {
   box-sizing: border-box;
@@ -53,6 +56,8 @@ body {
   position: sticky;
   top: 0;
   z-index: 40;
+  /* 钉死总高让 --topbar-h 成为事实而非巧合：AI 页等消费方按变量做让位计算 */
+  height: var(--topbar-h);
   background: var(--glass-bg);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.6);
   backdrop-filter: blur(var(--glass-blur)) saturate(1.6);
@@ -258,7 +263,18 @@ body {
     white-space: nowrap;
     font-size: 12px;
   }
-  .topbar__loginbtn {
-    padding: 6px 12px;
+}
+
+/* 触屏适配（pointer: coarse 只命中手机/平板，桌面指针环境观感不变）：
+ * 1) iOS Safari 对字号 <16px 的输入控件聚焦时会自动放大视口且失焦常不复位——触屏下统一 16px；
+ * 2) 可点击元素触控目标对齐 ~44px（HIG）；纯展示 chip / 菜单项不在本块。 */
+@media (pointer: coarse) {
+  .field input,
+  .field textarea,
+  .field select {
+    font-size: 16px;
+  }
+  .chip--btn {
+    padding: 12px 16px;
   }
 }

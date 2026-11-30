@@ -110,6 +110,12 @@ onMounted(() => inputEl.value?.focus());
 .composer__input:disabled {
   opacity: 0.6;
 }
+/* iOS Safari 对 <16px 输入框聚焦会自动放大视口：触屏下提到 16px（桌面指针环境不变） */
+@media (pointer: coarse) {
+  .composer__input {
+    font-size: 16px;
+  }
+}
 .composer__send {
   flex: none;
   width: 42px;

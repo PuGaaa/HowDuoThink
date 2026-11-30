@@ -1,0 +1,4 @@
+# npm run web 从 app/unpackage/dist/build/web 拷入的 H5 发行产物（每次构建重新生成）
+web/
+# electron-builder 输出目录（package.json 的 build.directories.output）
+release/
