@@ -1,0 +1,37 @@
+{
+	"name": "ele-desktop",
+	"version": "1.0.0",
+	"private": true,
+	"main": "main.cjs",
+	"scripts": {
+		"dev": "electron .",
+		"web": "rm -rf web && cp -R ../../app/unpackage/dist/build/web web",
+		"start": "npm run web && electron .",
+		"dist": "npm run web && electron-builder --mac"
+	},
+	"build": {
+		"appId": "com.example.ele",
+		"productName": "ele",
+		"directories": {
+			"output": "release"
+		},
+		"files": [
+			"main.cjs",
+			"web/**"
+		],
+		"mac": {
+			"target": [
+				"dmg"
+			]
+		},
+		"win": {
+			"target": [
+				"nsis"
+			]
+		}
+	},
+	"devDependencies": {
+		"electron": "^45.4.1",
+		"electron-builder": "^26.18.0"
+	}
+}
