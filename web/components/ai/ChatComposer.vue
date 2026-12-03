@@ -39,7 +39,12 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-onMounted(() => inputEl.value?.focus());
+onMounted(() => {
+  // 仅桌面精细指针环境自动聚焦，避免 H5 进入页面意外唤起软键盘触发布局跳动
+  if (window.matchMedia("(pointer: fine) and (hover: hover)").matches) {
+    inputEl.value?.focus();
+  }
+});
 </script>
 
 <template>
@@ -110,8 +115,8 @@ onMounted(() => inputEl.value?.focus());
 .composer__input:disabled {
   opacity: 0.6;
 }
-/* iOS Safari 对 <16px 输入框聚焦会自动放大视口：触屏下提到 16px（桌面指针环境不变） */
-@media (pointer: coarse) {
+/* iOS Safari / WKWebView 对 <16px 输入框聚焦会自动放大视口：触屏与 H5 窄屏下统一 16px */
+@media (pointer: coarse), (hover: none), (max-width: 768px) {
   .composer__input {
     font-size: 16px;
   }
