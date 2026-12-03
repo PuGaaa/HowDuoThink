@@ -265,15 +265,21 @@ body {
   }
 }
 
-/* 触屏适配（pointer: coarse 只命中手机/平板，桌面指针环境观感不变）：
- * 1) iOS Safari 对字号 <16px 的输入控件聚焦时会自动放大视口且失焦常不复位——触屏下统一 16px；
- * 2) 可点击元素触控目标对齐 ~44px（HIG）；纯展示 chip / 菜单项不在本块。 */
-@media (pointer: coarse) {
+/* H5 / 触屏输入框防缩放（同时覆盖 pointer: coarse、hover: none 与 ≤768px 窄屏，
+ * 避免部分 WebView/混合设备不命中 pointer: coarse 回落到 <16px 触发 iOS 自动放大） */
+@media (pointer: coarse), (hover: none), (max-width: 768px) {
+  input,
+  textarea,
+  select,
   .field input,
   .field textarea,
   .field select {
     font-size: 16px;
   }
+}
+
+/* 触屏触控目标对齐 ~44px（HIG；纯展示 chip / 菜单项不在本块） */
+@media (pointer: coarse) {
   .chip--btn {
     padding: 12px 16px;
   }
