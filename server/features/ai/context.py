@@ -1,9 +1,15 @@
-"""AI 上下文规划：切轮、token 预算开窗、历史组装的纯函数。压缩编排由后续任务追加。"""
+"""AI 上下文规划：切轮、token 预算开窗、历史组装的纯函数，以及压缩编排 plan。
+
+plan 会读写会话状态（repo.context_state / save_summary）、按需调用压缩节点
+node_summarize（触网走摘要模型），是接入预算窗口时唯一要调用的入口。
+"""
 
 import logging
 import time
+from dataclasses import dataclass
 
-from features.ai import client, usage
+from core import settings
+from features.ai import client, repo, usage
 from features.ai.tokens import est_tokens
 
 logger = logging.getLogger("server")
@@ -112,3 +118,69 @@ def node_summarize(old_summary: str, opening_question: str, messages: list[dict]
         return out
     finally:
         usage.log_usage(uid, "summarize", pin, pout, int((time.perf_counter() - t0) * 1000), ok=ok)
+
+
+@dataclass(frozen=True)
+class ContextPlan:
+    """plan 的产出：组装好的历史消息、上一条提问，以及压缩是否发生 / 是否走了硬裁。"""
+
+    history: list[tuple[str, str]]
+    prev_question: str | None
+    compressed: bool = False
+    hard_trimmed: bool = False
+
+
+def plan(conv_id: str, uid: str, budget: int | None = None) -> ContextPlan:
+    """压缩编排：读会话上下文状态，按 token 预算开窗组装历史，是接入预算窗口的唯一入口。
+
+    budget 为 None 时读设置项 ai.history_budget_tokens。开窗只看水位线之后的未覆盖消息；
+    全预算窗口没盖住第一轮时预留开场问题的开销重开；窗口外还有未覆盖消息时，把半预算
+    窗口之外的部分交给 node_summarize 压缩并落水位线；摘要失败只告警并按全预算窗口硬裁
+    （不改摘要与水位线，不阻塞回答）。
+    """
+    if budget is None:
+        budget = int(settings.get("ai.history_budget_tokens"))
+    state = repo.context_state(conv_id)
+    messages = state["messages"]
+    if not messages:
+        return ContextPlan([], None)
+    summary = state["summary"] or ""
+    watermark = state["summary_upto_id"] or 0
+    uncovered = [msg for msg in messages if msg["id"] > watermark]
+    rounds = split_rounds(uncovered)
+    if not rounds:
+        # 脏状态兜底：水位线越过了全部消息（理论上到不了），忽略水位线把全部消息当未覆盖开窗，避免丢最新一轮
+        watermark = 0
+        uncovered = messages
+        rounds = split_rounds(uncovered)
+    q0 = next((msg for msg in messages if msg["role"] == "user"), None)
+    base = est_tokens(summary) + FIXED_OVERHEAD_TOKENS
+    # 开场问题要钉在窗口外前置注入时，它的开销必须先从预算里扣掉，否则实际注入会超预算
+    pin = est_tokens(q0["content"]) if q0 is not None and q0["id"] <= watermark else 0
+    full = window(rounds, budget - pin, base)
+    if q0 is not None and q0["id"] > watermark and full[0][0]["id"] != rounds[0][0]["id"]:
+        # 开场问题未被摘要覆盖且窗口没盖住第一轮（它不在窗口内）→ 预留它的开销重开一次
+        pin = est_tokens(q0["content"])
+        full = window(rounds, budget - pin, base)
+
+    def pinned(win: list[list[dict]]) -> str | None:
+        """开场问题存在且不在所用窗口里时返回原文（build_history 前置注入），否则 None。"""
+        if q0 is None:
+            return None
+        in_window = {msg["id"] for rnd in win for msg in rnd}
+        return None if q0["id"] in in_window else q0["content"]
+
+    prev_question = next((msg["content"] for msg in reversed(messages) if msg["role"] == "user"), None)
+    overflow = [msg for msg in uncovered if msg["id"] < full[0][0]["id"]]
+    if not overflow:
+        return ContextPlan(build_history(summary, pinned(full), full), prev_question)
+    half = window(rounds, budget // 2 - pin, base)
+    to_compress = [msg for msg in uncovered if msg["id"] < half[0][0]["id"]]
+    opening = q0["content"] if q0 is not None else ""
+    try:
+        new_summary = node_summarize(summary, opening, to_compress, uid=uid)
+    except Exception:
+        logger.warning("[ai-chat] 上下文压缩失败 uid=%s conversation=%s", uid, conv_id, exc_info=True)
+        return ContextPlan(build_history(summary, pinned(full), full), prev_question, hard_trimmed=True)
+    repo.save_summary(conv_id, new_summary, half[0][0]["id"] - 1)
+    return ContextPlan(build_history(new_summary, pinned(half), half), prev_question, compressed=True)

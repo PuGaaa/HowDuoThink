@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import db
-from features.ai import context, repo  # noqa: F401  # repo 供任务 7/8 的用例使用
+from features.ai import context, repo
 
 
 def m(mid, role, text):
@@ -131,3 +131,128 @@ def test_node_summarize_model_error_audits_failure_and_reraises(monkeypatch, ctx
     with pytest.raises(RuntimeError):
         context.node_summarize("", "开场问题", [m(1, "user", "问1")], uid=ctx_uid)
     assert [int(r["ok"]) for r in _summarize_rows(ctx_uid)] == [0]
+
+
+def seed_round(conv_id, tag, chars=100):
+    """绕过模型直接落一轮（每轮 60 token），返回本轮首条消息的真实 id。"""
+    before = len(repo.context_state(conv_id)["messages"])
+    repo.append_messages(
+        conv_id,
+        [
+            {"role": "user", "content": tag + "x" * (chars - len(tag)), "sources": None},
+            {"role": "assistant", "content": "y" * chars, "sources": []},
+        ],
+    )
+    return repo.context_state(conv_id)["messages"][before]["id"]
+
+
+def test_plan_returns_all_rounds_without_calling_summarizer(ctx_uid, monkeypatch):
+    calls = []
+    monkeypatch.setattr(context, "node_summarize", lambda *a, **k: calls.append(a) or "不应被调用")
+    conv_id = repo.create_conversation(ctx_uid, "短会话")
+    seed_round(conv_id, "q0")
+    seed_round(conv_id, "q1")
+    plan = context.plan(conv_id, ctx_uid, budget=1000)
+    assert [(role, text[:2]) for role, text in plan.history] == [
+        ("human", "q0"),
+        ("ai", "yy"),
+        ("human", "q1"),
+        ("ai", "yy"),
+    ]
+    assert plan.prev_question.startswith("q1")
+    assert calls == [] and plan.compressed is False and plan.hard_trimmed is False
+
+
+def test_plan_compresses_uncovered_overflow_and_saves_watermark(ctx_uid, monkeypatch):
+    seen = {}
+
+    def fake_summarize(old_summary, opening_question, messages, uid=None):
+        seen.update(old=old_summary, opening=opening_question, ids=[x["id"] for x in messages], uid=uid)
+        return "新摘要"
+
+    monkeypatch.setattr(context, "node_summarize", fake_summarize)
+    conv_id = repo.create_conversation(ctx_uid, "长会话")
+    for i in range(4):
+        seed_round(conv_id, f"q{i}")
+    plan = context.plan(conv_id, ctx_uid, budget=200)
+    msgs = repo.context_state(conv_id)["messages"]
+    # 全预算窗口（扣开场问题 30 后上限 170）= 第 3、4 轮；第 1、2 轮在窗口外且未被覆盖 → 压缩
+    # 半预算窗口（上限 100 − 30 = 70）= 仅第 4 轮 → 待摘要 = 第 1–3 轮，共 6 条
+    assert (seen["old"], seen["uid"]) == ("", ctx_uid) and seen["opening"].startswith("q0")
+    assert seen["ids"] == [x["id"] for x in msgs[:6]]
+    assert plan.compressed is True and plan.hard_trimmed is False
+    assert plan.history[0] == ("human", "【此前对话】\n开场问题：" + seen["opening"] + "\n\n摘要：\n新摘要")
+    assert [(role, text[:2]) for role, text in plan.history[1:]] == [("human", "q3"), ("ai", "yy")]
+    assert plan.prev_question.startswith("q3")
+    saved = repo.context_state(conv_id)
+    assert (saved["summary"], saved["summary_upto_id"]) == ("新摘要", msgs[6]["id"] - 1)
+
+
+def test_plan_hard_trims_when_summarizer_fails(ctx_uid, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("模型挂了")
+
+    monkeypatch.setattr(context, "node_summarize", boom)
+    conv_id = repo.create_conversation(ctx_uid, "失败硬裁")
+    for i in range(4):
+        seed_round(conv_id, f"q{i}")
+    plan = context.plan(conv_id, ctx_uid, budget=200)
+    assert plan.hard_trimmed is True and plan.compressed is False
+    assert plan.history[0] == ("human", "【此前对话】\n开场问题：q0" + "x" * 98)
+    assert [(role, text[:2]) for role, text in plan.history[1:]] == [
+        ("human", "q2"),
+        ("ai", "yy"),
+        ("human", "q3"),
+        ("ai", "yy"),
+    ]
+    saved = repo.context_state(conv_id)
+    assert (saved["summary"], saved["summary_upto_id"]) == (None, None)
+
+
+def test_plan_hysteresis_and_pinned_opening_question_cost(ctx_uid, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        context, "node_summarize", lambda old, opening, messages, uid=None: calls.append(old) or f"摘要{len(calls)}"
+    )
+    conv_id = repo.create_conversation(ctx_uid, "滞回")
+    for i in range(4):
+        seed_round(conv_id, f"q{i}")
+    first = context.plan(conv_id, ctx_uid, budget=200)
+    assert first.compressed is True and len(calls) == 1
+    seed_round(conv_id, "q4")
+    second = context.plan(conv_id, ctx_uid, budget=200)
+    assert second.compressed is False and len(calls) == 1  # 压缩后窗口只占一半，加一轮仍不触发
+    seed_round(conv_id, "q5")
+    third = context.plan(conv_id, ctx_uid, budget=215)
+    # 预算 215：开场问题已被摘要覆盖，必须扣掉它的 30 token（有效上限 185）才只装得下 2 轮并触发；
+    # 漏算则 32 + 180 = 212 ≤ 215 装下 3 轮，不会触发
+    assert third.compressed is True and len(calls) == 2 and calls[1] == "摘要1"
+
+
+def test_plan_budget_shrunk_feeds_all_overflow_to_summarizer(ctx_uid, monkeypatch):
+    """评审聚焦点 5：预算被调小后，老会话首次压缩的输入恰好是水位线到半预算窗口之间的全部消息。"""
+    seen = []
+    monkeypatch.setattr(
+        context,
+        "node_summarize",
+        lambda old, opening, messages, uid=None: seen.append([x["id"] for x in messages]) or "新摘要",
+    )
+    conv_id = repo.create_conversation(ctx_uid, "预算调小")
+    for i in range(6):
+        seed_round(conv_id, f"q{i}")  # 6 轮从未压缩
+    plan = context.plan(conv_id, ctx_uid, budget=200)
+    msgs = repo.context_state(conv_id)["messages"]
+    # 全预算窗口 = 第 5、6 轮；半预算窗口 = 仅第 6 轮 → 待摘要 = 第 1–5 轮，共 10 条
+    assert seen == [[x["id"] for x in msgs[:10]]]
+    assert plan.compressed is True
+
+
+def test_plan_with_lone_user_message_does_not_crash(ctx_uid, monkeypatch):
+    """评审聚焦点 1：消息不成对（末尾一条孤立的 user）时按整轮开窗，不崩。"""
+    monkeypatch.setattr(context, "node_summarize", lambda *a, **k: "新摘要")
+    conv_id = repo.create_conversation(ctx_uid, "不成对")
+    seed_round(conv_id, "q0")
+    repo.append_messages(conv_id, [{"role": "user", "content": "孤立的追问", "sources": None}])
+    plan = context.plan(conv_id, ctx_uid, budget=1000)
+    assert [(role, text[:2]) for role, text in plan.history] == [("human", "q0"), ("ai", "yy"), ("human", "孤立")]
+    assert plan.prev_question == "孤立的追问" and plan.compressed is False
