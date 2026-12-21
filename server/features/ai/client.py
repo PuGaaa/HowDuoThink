@@ -67,7 +67,7 @@ def chat_model():
 
 
 @lru_cache(maxsize=1)
-def summary_model():
+def summary_model() -> ChatOpenAI:
     """压缩专用摘要模型：同端点同 key，低温、短超时、限输出（历史滚动摘要用）。"""
     return ChatOpenAI(
         model=config.AI_CHAT_MODEL,
