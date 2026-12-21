@@ -1,7 +1,7 @@
 """AI 上下文规划：开窗、组装、压缩编排。摘要模型打桩，不触网。"""
 
 import uuid
-from types import SimpleNamespace  # noqa: F401  # 任务 7/8 的打桩用例使用
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,3 +71,63 @@ def test_build_history_preamble_variants():
     assert both[0] == ("human", "【此前对话】\n开场问题：开场Q\n\n摘要：\n摘要S") and both[1:] == tail
     assert context.build_history("", "开场Q", rounds)[0] == ("human", "【此前对话】\n开场问题：开场Q")
     assert context.build_history("摘要S", None, rounds)[0] == ("human", "【此前对话】\n摘要：\n摘要S")
+
+
+class _FakeSummaryModel:
+    """替代 client.summary_model()：invoke 记录消息并返回固定内容，或抛 error。"""
+
+    def __init__(self, content: str, error: Exception | None = None) -> None:
+        self.content, self.error, self.calls = content, error, []
+
+    def invoke(self, messages: list[tuple[str, str]]) -> SimpleNamespace:
+        self.calls.append(messages)
+        if self.error:
+            raise self.error
+        return SimpleNamespace(
+            content=self.content, response_metadata={"token_usage": {"prompt_tokens": 12, "completion_tokens": 5}}
+        )
+
+
+def _summarize_rows(uid: str) -> list[dict]:
+    return db.q("SELECT ok FROM ai_usage WHERE uid=? AND kind='summarize'", (uid,))
+
+
+def test_node_summarize_builds_prompt_and_audits_ok(monkeypatch, ctx_uid) -> None:
+    from features.ai import client
+
+    fake = _FakeSummaryModel("  新摘要\n")
+    monkeypatch.setattr(client, "summary_model", lambda: fake)
+    out = context.node_summarize("旧摘要", "第一问的原文", [m(1, "user", "问1"), m(2, "assistant", "答1")], uid=ctx_uid)
+    assert out == "新摘要"
+    system, human = fake.calls[0]
+    assert system == ("system", context.SUMMARY_SYSTEM) and human[0] == "human"
+    for part in ("第一问的原文", "旧摘要", "用户：问1", "助手：答1"):  # 开场问题、现有摘要、新增对话都进了提示词
+        assert part in human[1]
+    assert [(int(r["ok"]),) for r in _summarize_rows(ctx_uid)] == [(1,)]
+
+
+def test_node_summarize_empty_output_raises_and_audits_failure(monkeypatch, ctx_uid) -> None:
+    from features.ai import client
+
+    monkeypatch.setattr(client, "summary_model", lambda: _FakeSummaryModel("   "))
+    with pytest.raises(ValueError):
+        context.node_summarize("", "开场问题", [m(1, "user", "问1")], uid=ctx_uid)
+    assert [int(r["ok"]) for r in _summarize_rows(ctx_uid)] == [0]
+
+
+def test_node_summarize_truncates_overlong_output(monkeypatch, ctx_uid) -> None:
+    from features.ai import client
+
+    monkeypatch.setattr(client, "summary_model", lambda: _FakeSummaryModel("摘" * 1500))
+    out = context.node_summarize("", "开场问题", [m(1, "user", "问1")], uid=ctx_uid)
+    assert len(out) == context.SUMMARY_MAX_CHARS == 1000
+    assert [int(r["ok"]) for r in _summarize_rows(ctx_uid)] == [1]
+
+
+def test_node_summarize_model_error_audits_failure_and_reraises(monkeypatch, ctx_uid) -> None:
+    from features.ai import client
+
+    monkeypatch.setattr(client, "summary_model", lambda: _FakeSummaryModel("", error=RuntimeError("boom")))
+    with pytest.raises(RuntimeError):
+        context.node_summarize("", "开场问题", [m(1, "user", "问1")], uid=ctx_uid)
+    assert [int(r["ok"]) for r in _summarize_rows(ctx_uid)] == [0]
