@@ -80,7 +80,7 @@
 | 流式应答 | 组装消息，消费 `client.reasoner_stream`，逐增量写出 | `status(thinking, hits)`，`reasoning`，`answer` |
 | 落库 | §7 的落库部分 | `sources`，`done` |
 
-- 节点函数仍是 `service.py` 里的纯函数；`graph.py` 只做装配与编译，约 60 行。编译一次，`store=MemoryStore()`，不挂 checkpointer。
+- 节点函数仍是纯函数：上下文规划是 `features/ai/context.py` 的 `plan`（见 A 规格），其余在 `service.py`；`graph.py` 只做装配与编译，约 60 行。编译一次，`store=MemoryStore()`，不挂 checkpointer。
 - 现有的「先拉起模型流再发 `status(thinking)`」技巧删除：应答节点的 `finally` 一定会执行，审计不再依赖它。
 
 ### 1.3 SSE 契约
@@ -333,7 +333,7 @@ except GeneratorExit:
 ## 12. 对 A 规格的修订
 
 - A 规格 §1.4 的序 2（前置消息）扩写为 §5 的三段式；「此前对话」段的内容与规则不变。
-- A 的 `_plan_context` 即本规格的「准备上下文」节点。
+- A 的 `context.plan` 即本规格的「准备上下文」节点。
 - A 规格里「预算只约束会话历史」不变，记忆注入有自己的上限。
 
 ## 非目标（YAGNI）

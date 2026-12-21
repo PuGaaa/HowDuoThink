@@ -1,6 +1,6 @@
 # AI 会话上下文管理：token 预算窗口 + 滚动摘要
 
-日期：2026-12-21　范围：`server/features/ai` + `server/core/settings` + `server/alembic`（迁移 0014）；`web/` 无改动
+日期：2026-12-21　范围：`server/features/ai`（新增 `tokens.py`、`context.py`）+ `server/core/settings` + `server/alembic`（迁移 0014）；`web/` 无改动
 
 > 本规格是「A 会话内上下文管理」。跨会话记忆（B）另有规格，不在本文范围。
 
@@ -50,11 +50,13 @@
 
 ### 1.3 开窗函数
 
-`window(cap)` 只从未覆盖的消息（`id > w`）里取：
+开窗函数 `window(rounds, cap, base_tokens)` 只从未覆盖的消息（`id > w`）里取：
 
-1. 从最新一轮往前逐轮纳入，直到再纳入一轮就会使 `est_tokens(S) + 30 + Σ est(轮) > cap`（30 是固定标签开销）。
-2. 若窗口没有覆盖到第一条未覆盖消息，把开场问题的开销 `est_tokens(q0)` 计入总量，并继续从最旧一侧退出整轮，直到总量 `≤ cap`。
+1. `base_tokens = est_tokens(S) + 30`（30 是固定标签开销）。从最新一轮往前逐轮纳入，直到再纳入一轮就会使 `base_tokens + Σ est(轮) > cap`。
+2. **开场问题的开销**：开场问题不在窗口内时（它已被摘要覆盖，或窗口没有覆盖到它所在的那一轮），把 `cap` 减去 `est_tokens(q0)`。这与「先纳入、再从最旧一侧退出整轮直到总量 `≤ cap`」等价，且不会漏掉开场问题已被摘要覆盖的情况。
 3. **例外**：无论如何至少保留最近一轮，即使这一轮自己就超过 `cap`。这是预算唯一不生效的情形。
+
+实现分两个模块：`tokens.py` 放 `est_tokens`；`context.py` 放开窗、组装与压缩编排（`split_rounds` / `window` / `build_history` / `node_summarize` / `plan`）。
 
 ### 1.4 组装顺序
 
@@ -90,7 +92,7 @@
 
 ## 3. 压缩节点 `node_summarize`
 
-`node_summarize(old_summary: str, opening_question: str, messages: list[dict]) -> str`，纯节点，失败抛异常，由 §2 的调用方处理。
+`node_summarize(old_summary: str, opening_question: str, messages: list[dict], uid: str | None = None) -> str`，纯节点，失败抛异常，由 §2 的调用方处理。`uid` 只用于审计，与 `node_draft` 同形。
 
 - **输入**：开场问题、现有摘要（可空）、待覆盖消息按序渲染为「用户：/助手：」。首次压缩长会话时输入可达约一个预算的量。
 - **模型**：`client.summary_model()`，`ChatOpenAI(model=AI_CHAT_MODEL, temperature=0.2, timeout=20, max_tokens=1000)`，`lru_cache(maxsize=1)`，与 `chat_model()` 同端点同 key。不改动 `chat_model()` 本身（起草管线的超时语义不变）。
@@ -123,7 +125,7 @@
 
 | 步骤 | 现状 | 改后 |
 |---|---|---|
-| 历史 | `_conversation_context` 取最近 6 条 | `_plan_context` 按 §1、§2 产出「前置消息 + 窗口轮次 + 上一问」 |
+| 历史 | `_conversation_context` 取最近 6 条 | `context.plan(conv_id, uid)` 按 §1、§2 产出「前置消息 + 窗口轮次 + 上一问」 |
 | 压缩 | 无 | `status(retrieving)` 之后、检索之前（§2） |
 | 其余 | — | 限速、配额、检索、应答、落库、`sources`/`done` 全部不变 |
 
