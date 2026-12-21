@@ -290,7 +290,8 @@ def node_answer_stream(
 
 def _conversation_context(conv_id: str) -> tuple[list[tuple[str, str]], str | None]:
     """取最近 HISTORY_ROUNDS 轮上文：LangChain 消息元组（升序）+ 上一条 user 提问（供检索拼接）。"""
-    msgs = repo.recent_messages(conv_id, HISTORY_ROUNDS * 2)
+    # 临时桥接：recent_messages 已移除，等价取法为全量升序后取尾部（任务 9 换成 context_state 预算窗口）
+    msgs = repo.all_messages(conv_id)[-HISTORY_ROUNDS * 2 :]
     history = [("human" if m["role"] == "user" else "ai", m["content"]) for m in msgs]
     prev_question = next((text for role, text in reversed(history) if role == "human"), None)
     return history, prev_question

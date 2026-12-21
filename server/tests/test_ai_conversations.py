@@ -64,7 +64,7 @@ def test_append_and_recent():
     conv = repo.get_conversation(conv_id, uid)
     assert conv["updated_at"] > "2020-01-01 00:00:00"
     # 最后 6 条按 id 升序返回，sources 已还原
-    recent = repo.recent_messages(conv_id, 6)
+    recent = repo.all_messages(conv_id)[2:]
     assert [m["content"] for m in recent] == [f"消息{i}" for i in range(2, 8)]
     assert [m["role"] for m in recent] == ["user", "assistant", "user", "assistant", "user", "assistant"]
     assert recent[0]["sources"] == []
@@ -103,6 +103,25 @@ def test_prune_keeps_latest():
     # 被裁剪会话的消息同事务连删
     for cid in ids[:5]:
         assert db.q("SELECT * FROM ai_messages WHERE conversation_id=?", (cid,)) == []
+
+
+def test_context_state_and_save_summary_do_not_touch_updated_at():
+    uid = "u-ctx-state"
+    conv_id = repo.create_conversation(uid, "上下文状态")
+    assert repo.context_state(conv_id) == {"summary": None, "summary_upto_id": None, "messages": []}
+    repo.append_messages(
+        conv_id,
+        [{"role": "user", "content": "问", "sources": None}, {"role": "assistant", "content": "答", "sources": []}],
+    )
+    state = repo.context_state(conv_id)
+    assert [(m["role"], m["content"]) for m in state["messages"]] == [("user", "问"), ("assistant", "答")]
+    assert set(state["messages"][0]) == {"id", "role", "content"}
+    before = repo.get_conversation(conv_id, uid)["updated_at"]
+    repo.save_summary(conv_id, "摘要", state["messages"][0]["id"])
+    after = repo.context_state(conv_id)
+    assert (after["summary"], after["summary_upto_id"]) == ("摘要", state["messages"][0]["id"])
+    assert repo.get_conversation(conv_id, uid)["updated_at"] == before  # 压缩不是对话活动，不改会话排序
+    assert "summary" not in service.conversation_detail(conv_id, uid)  # 会话详情不返回摘要
 
 
 # ────────────── service 层：chat_stream 接入会话历史（LangChain 调用 monkeypatch，不触网） ──────────────
@@ -146,7 +165,7 @@ def test_chat_creates_conversation(monkeypatch):
     conv = repo.get_conversation(conv_id, uid)
     assert conv is not None
     assert conv["title"] == question[:30]
-    msgs = repo.recent_messages(conv_id, 10)
+    msgs = repo.all_messages(conv_id)
     assert [(m["role"], m["content"]) for m in msgs] == [("user", question), ("assistant", "模拟回答")]
     assert msgs[1]["sources"] == []
 

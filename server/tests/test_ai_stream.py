@@ -151,7 +151,7 @@ def test_stream_event_sequence_and_persistence(monkeypatch):
         assert len(src["conversationId"]) == 32  # repo.create_conversation = uuid4().hex（32 位，非带连字符 36 位）
         assert evs[-1] == {"type": "done"}
         # 落库：两条消息，content 是完整答案；思维链文本不进任何消息内容
-        msgs = repo.recent_messages(src["conversationId"], 10)
+        msgs = repo.all_messages(src["conversationId"])
         assert [(m["role"], m["content"]) for m in msgs] == [
             ("user", "连接池耗尽导致接口大面积超时怎么排查"),
             ("assistant", "答案"),
