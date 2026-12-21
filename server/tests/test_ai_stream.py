@@ -361,3 +361,30 @@ def test_http_retrieval_crash_still_yields_error_frame(monkeypatch):
     assert [e for e, _ in evs] == ["status", "error"]
     assert evs[1][1] == {"error": "服务暂时不可用，请稍后再试", "aiAvailable": True}
     assert "RuntimeError" not in r.text
+
+
+def test_summary_model_binds_chat_model_with_short_timeout(monkeypatch):
+    """压缩专用实例：同 chat_model 的端点与 key，temperature 0.2、timeout 20、max_tokens 1000，且是单例。"""
+    from core import config
+    from features.ai import client
+
+    captured = {}
+
+    class _Fake:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(client, "ChatOpenAI", _Fake)
+    client.summary_model.cache_clear()
+    try:
+        assert client.summary_model() is client.summary_model()
+    finally:
+        client.summary_model.cache_clear()
+    assert captured == {
+        "model": config.AI_CHAT_MODEL,
+        "base_url": config.AI_BASE_URL,
+        "api_key": config.DEEPSEEK_API_KEY,
+        "temperature": 0.2,
+        "timeout": 20,
+        "max_tokens": 1000,
+    }
