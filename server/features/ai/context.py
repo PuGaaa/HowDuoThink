@@ -112,8 +112,9 @@ def node_summarize(old_summary: str, opening_question: str, messages: list[dict]
         if not out:
             raise ValueError("摘要模型返回空白输出")
         if len(out) > SUMMARY_MAX_CHARS:
+            raw_len = len(out)
             out = out[:SUMMARY_MAX_CHARS]
-            logger.warning("[ai-summarize] 摘要超长，已截断到 %d 字符", SUMMARY_MAX_CHARS)
+            logger.warning("[ai-summarize] 摘要超长（%d 字符），已截断到 %d", raw_len, SUMMARY_MAX_CHARS)
         ok = True
         return out
     finally:

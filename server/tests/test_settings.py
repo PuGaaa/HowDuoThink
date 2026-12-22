@@ -97,7 +97,7 @@ def test_admin_settings_roundtrip():
         r = client.get("/api/admin/settings")
         assert r.status_code == 200
         items = {i["key"]: i for i in r.json()["items"]}
-        assert len(items) == 14  # 注册表新增 ai.history_budget_tokens
+        assert len(items) == len(settings.REGISTRY)  # 注册表新增 ai.history_budget_tokens
         assert items["ai.rate_limit"]["value"] == 10
         assert items["ai.rate_limit"]["source"] in ("env", "default", "db")
         r = client.put("/api/admin/settings", json={"values": {"ai.rate_limit": 7}})

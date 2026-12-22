@@ -15,6 +15,8 @@ def test_est_tokens_cjk_ascii_mixed_and_empty():
 def test_est_tokens_cjk_punctuation_and_fullwidth_count_as_cjk():
     assert est_tokens("，。") == 2  # U+3000–303F
     assert est_tokens("ＡＢ") == 2  # U+FF00–FFEF
+    assert est_tokens("\U00003400\U00004dbf") == 2  # U+3400–4DBF 扩展A 端点
+    assert est_tokens("\uf900\ufaff") == 2  # U+F900–FAFF 兼容表意文字端点
 
 
 def test_est_tokens_exact_at_whole_number_boundaries():
