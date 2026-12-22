@@ -16,12 +16,11 @@ from fastapi import HTTPException
 
 import db
 from core import settings
-from features.ai import client, repo
+from features.ai import client, context, repo
 
 logger = logging.getLogger("server")
 
 CONVERSATION_KEEP = 100  # 单用户保留的会话数上限，提问后超出即淘汰最旧
-HISTORY_ROUNDS = 3  # 注入模型的多轮上文轮数（每轮 user+assistant 两条）
 
 SYSTEM_PROMPT = (
     "你是「好多星 HowDuoThink」的排错助手，面向工程师回答真实故障问题。"
@@ -288,15 +287,6 @@ def node_answer_stream(
         usage.log_usage(uid, "chat", pin, pout, int((time.perf_counter() - t0) * 1000), ok=ok)
 
 
-def _conversation_context(conv_id: str) -> tuple[list[tuple[str, str]], str | None]:
-    """取最近 HISTORY_ROUNDS 轮上文：LangChain 消息元组（升序）+ 上一条 user 提问（供检索拼接）。"""
-    # 临时桥接：recent_messages 已移除，等价取法为全量升序后取尾部（任务 9 换成 context_state 预算窗口）
-    msgs = repo.all_messages(conv_id)[-HISTORY_ROUNDS * 2 :]
-    history = [("human" if m["role"] == "user" else "ai", m["content"]) for m in msgs]
-    prev_question = next((text for role, text in reversed(history) if role == "human"), None)
-    return history, prev_question
-
-
 def chat_validate(question: str, uid: str, conversation_id: str | None) -> None:
     """会话属主校验（HTTP 404 出口，必须在 SSE 首字节前完成）：conversation_id 查无/非本人 → 404。
 
@@ -307,7 +297,8 @@ def chat_validate(question: str, uid: str, conversation_id: str | None) -> None:
 
 
 def chat_stream(question: str, uid: str, conversation_id: str | None = None) -> Generator[dict]:
-    """RAG 对话流式入口：限速 → 日配额 → 检索（拼上一问）→ 思维链/答案增量透传 → 落库 → sources → done。
+    """RAG 对话流式入口：限速 → 日配额 → 上文规划（token 预算窗口 + 滚动摘要，见 context.plan）→
+    检索（拼上一问）→ 思维链/答案增量透传 → 落库 → sources → done。
 
     业务错误（可用性/限速/配额/模型失败）一律 yield error 事件（等价旧 200+error 字段），文案固定不泄露细节。
     前置条件：本生成器不做会话属主校验——调用方必须先过 chat_validate（404 要以 HTTP 状态码在开流前返回）。
@@ -323,12 +314,13 @@ def chat_stream(question: str, uid: str, conversation_id: str | None = None) -> 
         # 窗口限流之外的日硬顶：并发绕过窗口限流时，成本仍有每日上限兜底
         yield {"type": "error", "error": "今日提问次数已达上限，明天再来", "aiAvailable": True}
         return
+    yield {"type": "status", "phase": "retrieving"}
     history: list[tuple[str, str]] = []
     prev_question: str | None = None
     if conversation_id is not None:
-        history, prev_question = _conversation_context(conversation_id)
+        planned = context.plan(conversation_id, uid)
+        history, prev_question = planned.history, planned.prev_question
     query = f"{prev_question} {question}" if prev_question else question
-    yield {"type": "status", "phase": "retrieving"}
     chunks = node_retrieve(query, k=4)
     stream_gen = node_answer_stream(question, chunks, uid=uid, history=history)
     answer_parts: list[str] = []
