@@ -57,7 +57,16 @@ jobs:
           GITLEAKS_CONFIG: .gitleaks.toml
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip, cache-dependency-path: server/requirements-dev.lock }
-      - run: pip install pip-audit && pip-audit -r server/requirements.lock
+      # filelock 已升到 4.7.0。orjson（经 langsmith 引入）与 pillow（经 fastembed 引入）的下列公告
+      # 上游尚未发布修复版本（两包锁定的已是 PyPI 最新版），且在本项目均不可达：
+      # orjson 仅在 LangSmith 追踪开启时被调用（项目未配置追踪）；pillow 只服务 fastembed 的图片向量化（本项目仅文本）。
+      # 显式忽略并留待上游发版后移除——逐条核对：PYSEC-2026-4403/4404/4405/4406（orjson 3.13.0，无 fixed）、CVE-2026-137940（pillow 13.0.0）
+      - run: >-
+          pip install pip-audit
+          && pip-audit -r server/requirements.lock
+          --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404
+          --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
+          --ignore-vuln CVE-2026-137940
 
   admin:
     runs-on: ubuntu-latest
