@@ -55,6 +55,7 @@ REGISTRY: dict[str, SettingDef] = {
         SettingDef("ai.rate_limit", 10, "", _p_int, 1, 1000, "server", "ai", "AI 对话限流", "次/窗口"),
         SettingDef("ai.rate_window_sec", 60, "", _p_int, 10, 3600, "server", "ai", "限流窗口", "秒"),
         SettingDef("ai.daily_limit", 50, "", _p_int, 1, 10000, "server", "ai", "AI 日配额", "次/人/日"),
+        SettingDef("ai.history_budget_tokens", 16000, "", _p_int, 2000, 200000, "server", "ai", "AI 历史上限", "token"),
         SettingDef(
             "ai.price_in", 2.0, "DEEPSEEK_PRICE_IN", _p_float, 0, None, "server", "ai", "输入单价", "元/百万tokens"
         ),

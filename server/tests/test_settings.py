@@ -97,7 +97,7 @@ def test_admin_settings_roundtrip():
         r = client.get("/api/admin/settings")
         assert r.status_code == 200
         items = {i["key"]: i for i in r.json()["items"]}
-        assert len(items) == 13  # 注册表新增 ai.daily_limit
+        assert len(items) == len(settings.REGISTRY)  # 注册表新增 ai.history_budget_tokens
         assert items["ai.rate_limit"]["value"] == 10
         assert items["ai.rate_limit"]["source"] in ("env", "default", "db")
         r = client.put("/api/admin/settings", json={"values": {"ai.rate_limit": 7}})
@@ -214,3 +214,20 @@ def test_env_layer_invalid_value_falls_back_to_default(monkeypatch):
     assert settings.get("login.lock_seconds") == 300
     monkeypatch.setenv("DEEPSEEK_PRICE_IN", "nan")
     assert settings.get("ai.price_in") == 2.0
+
+
+def test_history_budget_tokens_default_and_bounds():
+    _clear("ai.history_budget_tokens")
+    assert settings.get("ai.history_budget_tokens") == 16000
+    for bad, msg in ((1999, "不能小于 2000"), (200001, "不能大于 200000")):
+        try:
+            settings.update_many({"ai.history_budget_tokens": bad}, "tester")
+        except ValueError as e:
+            assert msg in str(e)
+        else:
+            raise AssertionError(f"应拒绝 {bad}")
+    settings.update_many({"ai.history_budget_tokens": 4000}, "tester")
+    assert settings.get("ai.history_budget_tokens") == 4000
+    assert settings.source_of("ai.history_budget_tokens") == "db"
+    assert "ai.history_budget_tokens" not in settings.client_config()  # scope=server 不下发
+    _clear("ai.history_budget_tokens")

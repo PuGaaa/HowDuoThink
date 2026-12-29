@@ -64,7 +64,7 @@ def test_append_and_recent():
     conv = repo.get_conversation(conv_id, uid)
     assert conv["updated_at"] > "2020-01-01 00:00:00"
     # 最后 6 条按 id 升序返回，sources 已还原
-    recent = repo.recent_messages(conv_id, 6)
+    recent = repo.all_messages(conv_id)[2:]
     assert [m["content"] for m in recent] == [f"消息{i}" for i in range(2, 8)]
     assert [m["role"] for m in recent] == ["user", "assistant", "user", "assistant", "user", "assistant"]
     assert recent[0]["sources"] == []
@@ -103,6 +103,25 @@ def test_prune_keeps_latest():
     # 被裁剪会话的消息同事务连删
     for cid in ids[:5]:
         assert db.q("SELECT * FROM ai_messages WHERE conversation_id=?", (cid,)) == []
+
+
+def test_context_state_and_save_summary_do_not_touch_updated_at():
+    uid = "u-ctx-state"
+    conv_id = repo.create_conversation(uid, "上下文状态")
+    assert repo.context_state(conv_id) == {"summary": None, "summary_upto_id": None, "messages": []}
+    repo.append_messages(
+        conv_id,
+        [{"role": "user", "content": "问", "sources": None}, {"role": "assistant", "content": "答", "sources": []}],
+    )
+    state = repo.context_state(conv_id)
+    assert [(m["role"], m["content"]) for m in state["messages"]] == [("user", "问"), ("assistant", "答")]
+    assert set(state["messages"][0]) == {"id", "role", "content"}
+    before = repo.get_conversation(conv_id, uid)["updated_at"]
+    repo.save_summary(conv_id, "摘要", state["messages"][0]["id"])
+    after = repo.context_state(conv_id)
+    assert (after["summary"], after["summary_upto_id"]) == ("摘要", state["messages"][0]["id"])
+    assert repo.get_conversation(conv_id, uid)["updated_at"] == before  # 压缩不是对话活动，不改会话排序
+    assert "summary" not in service.conversation_detail(conv_id, uid)  # 会话详情不返回摘要
 
 
 # ────────────── service 层：chat_stream 接入会话历史（LangChain 调用 monkeypatch，不触网） ──────────────
@@ -146,13 +165,13 @@ def test_chat_creates_conversation(monkeypatch):
     conv = repo.get_conversation(conv_id, uid)
     assert conv is not None
     assert conv["title"] == question[:30]
-    msgs = repo.recent_messages(conv_id, 10)
+    msgs = repo.all_messages(conv_id)
     assert [(m["role"], m["content"]) for m in msgs] == [("user", question), ("assistant", "模拟回答")]
     assert msgs[1]["sources"] == []
 
 
 def test_chat_continuation_passes_history(monkeypatch):
-    """同会话第二问：stream 的 messages 在最终 human 之前带第一问的 human/ai 对，历史至多 6 条。"""
+    """同会话第二问：消息序列在最终 human 之前带第一问的 human/ai 对；预算内不产生前置消息。"""
     captured: list[list] = []
     _mock_ai(monkeypatch, capture=captured)
     uid = "u-svc-hist"
@@ -164,7 +183,7 @@ def test_chat_continuation_passes_history(monkeypatch):
     assert msgs[0][0] == "system"
     assert msgs[-1][0] == "human" and "第二问" in msgs[-1][1]
     middle = msgs[1:-1]
-    assert len(middle) <= 6  # HISTORY_ROUNDS=3 → 历史至多 3 对
+    assert middle == [("human", "第一问：什么是缓存雪崩"), ("ai", "模拟回答")]
     assert ("human", "第一问：什么是缓存雪崩") in middle
     assert ("ai", "模拟回答") in middle
 
@@ -223,6 +242,129 @@ def test_prune_on_chat(monkeypatch):
     remaining = {row["id"] for row in repo.list_conversations(uid, 500, 0)}
     assert _conv_id(evs) in remaining
     assert len(remaining & ids) == 99
+
+
+def _wipe(uid: str) -> None:
+    db.ex("DELETE FROM ai_messages WHERE conversation_id IN (SELECT id FROM ai_conversations WHERE uid=?)", (uid,))
+    db.ex("DELETE FROM ai_conversations WHERE uid=?", (uid,))
+    db.ex("DELETE FROM ai_usage WHERE uid=?", (uid,))
+
+
+def _small_budget(monkeypatch, tokens: int) -> None:
+    """把历史预算压到很小（设置项下限是 2000，所以不写库，替换 settings.get）。"""
+    from core import settings
+
+    real = settings.get
+    monkeypatch.setattr(settings, "get", lambda key: tokens if key == "ai.history_budget_tokens" else real(key))
+
+
+def _seed_long_conversation(uid: str, rounds: int = 4) -> str:
+    from tests.test_ai_context import seed_round
+
+    conv_id = repo.create_conversation(uid, "待压缩会话")
+    for i in range(rounds):
+        seed_round(conv_id, f"q{i}")
+    return conv_id
+
+
+def test_chat_stream_compresses_before_retrieval(monkeypatch) -> None:
+    """压缩发生在 status(retrieving) 之后、检索之前；事件顺序不变；摘要落库。"""
+    from features.ai import context
+
+    order, capture = [], []
+    uid = "u-chat-compress"
+    conv_id = _seed_long_conversation(uid)
+    try:
+        _mock_ai(monkeypatch, capture=capture)
+        _small_budget(monkeypatch, 200)
+        monkeypatch.setattr(context, "node_summarize", lambda *a, **k: order.append("summarize") or "新摘要")
+        real_retrieve = service.node_retrieve
+        monkeypatch.setattr(service, "node_retrieve", lambda q, k=4: order.append("retrieve") or real_retrieve(q, k))
+        evs = list(service.chat_stream("q4" + "x" * 98, uid, conversation_id=conv_id))
+        assert [e["type"] for e in evs] == ["status", "status", "answer", "sources", "done"]
+        assert evs[0]["phase"] == "retrieving" and order == ["summarize", "retrieve"]
+        msgs = capture[0]
+        assert msgs[0][0] == "system" and msgs[-1][0] == "human" and "q4" in msgs[-1][1]
+        assert msgs[1][0] == "human" and msgs[1][1].endswith("摘要：\n新摘要") and "\n开场问题：q0" in msgs[1][1]
+        assert [(role, text[:2]) for role, text in msgs[2:-1]] == [("human", "q3"), ("ai", "yy")]
+        assert repo.context_state(conv_id)["summary"] == "新摘要"
+    finally:
+        _wipe(uid)
+
+
+def test_chat_stream_real_summarizer_failure_audits_and_still_answers(monkeypatch) -> None:
+    from features.ai import client
+    from features.ai.tokens import est_tokens
+    from tests.test_ai_context import _FakeSummaryModel
+
+    uid = "u-chat-sumfail"
+    conv_id = _seed_long_conversation(uid)
+    try:
+        capture = []
+        _mock_ai(monkeypatch, capture=capture)
+        _small_budget(monkeypatch, 200)
+        monkeypatch.setattr(client, "summary_model", lambda: _FakeSummaryModel("", error=RuntimeError("摘要模型超时")))
+        evs = list(service.chat_stream("q4" + "x" * 98, uid, conversation_id=conv_id))
+        assert "error" not in [e["type"] for e in evs] and evs[-1] == {"type": "done"}
+        history = capture[0][1:-1]
+        assert sum(est_tokens(text) for _, text in history) <= 200 - 30  # 注入的历史不超预算（30 是标签开销）
+        assert repo.context_state(conv_id)["summary"] is None
+        assert [int(r["ok"]) for r in db.q("SELECT ok FROM ai_usage WHERE uid=? AND kind='summarize'", (uid,))] == [0]
+    finally:
+        _wipe(uid)
+
+
+def test_chat_stream_empty_summary_falls_back_to_hard_trim(monkeypatch) -> None:
+    from features.ai import client
+    from tests.test_ai_context import _FakeSummaryModel
+
+    uid = "u-chat-emptysum"
+    conv_id = _seed_long_conversation(uid)
+    try:
+        capture = []
+        _mock_ai(monkeypatch, capture=capture)
+        _small_budget(monkeypatch, 200)
+        monkeypatch.setattr(client, "summary_model", lambda: _FakeSummaryModel("   "))
+        evs = list(service.chat_stream("q4" + "x" * 98, uid, conversation_id=conv_id))
+        assert evs[-1] == {"type": "done"} and repo.context_state(conv_id)["summary"] is None
+        assert [int(r["ok"]) for r in db.q("SELECT ok FROM ai_usage WHERE uid=? AND kind='summarize'", (uid,))] == [0]
+        assert capture[0][1][1].startswith("【此前对话】\n开场问题：q0") and "摘要：" not in capture[0][1][1]
+    finally:
+        _wipe(uid)
+
+
+def test_summarize_usage_not_counted_in_daily_quota(monkeypatch) -> None:
+    from features.ai import client
+    from tests.test_ai_context import _FakeSummaryModel
+
+    uid = "u-chat-quota"
+    conv_id = _seed_long_conversation(uid)
+    try:
+        _mock_ai(monkeypatch)
+        _small_budget(monkeypatch, 200)
+        monkeypatch.setattr(client, "summary_model", lambda: _FakeSummaryModel("新摘要"))
+        assert list(service.chat_stream("q4" + "x" * 98, uid, conversation_id=conv_id))[-1] == {"type": "done"}
+        summarize = db.q("SELECT ok FROM ai_usage WHERE uid=? AND kind='summarize'", (uid,))
+        assert [int(r["ok"]) for r in summarize] == [1]
+        assert service._daily_used(uid) == 1  # 只数 chat / draft，summarize 不占日配额
+        assert len(service._RATE[uid]) == 1  # 压缩不额外经过限速：本轮只有提问本身的一次计数
+    finally:
+        _wipe(uid)
+
+
+def test_chat_stream_disconnect_right_after_retrieving_persists_nothing(monkeypatch) -> None:
+    uid = "u-chat-disconnect"
+    conv_id = _seed_long_conversation(uid)
+    try:
+        _mock_ai(monkeypatch)
+        _small_budget(monkeypatch, 200)
+        gen = service.chat_stream("q4" + "x" * 98, uid, conversation_id=conv_id)
+        assert next(gen) == {"type": "status", "phase": "retrieving"}
+        gen.close()
+        assert len(repo.context_state(conv_id)["messages"]) == 8  # 本轮没有落库
+        assert db.q("SELECT * FROM ai_usage WHERE uid=?", (uid,)) == []  # 应答尚未开始，没有审计行
+    finally:
+        _wipe(uid)
 
 
 # ────────────── HTTP 层：会话列表/详情/删除（TestClient，登录后走真实路由） ──────────────

@@ -63,15 +63,6 @@ def append_messages(conv_id: str, msgs: list[dict]) -> None:
         )
 
 
-def recent_messages(conv_id: str, limit: int) -> list[dict]:
-    rows = db.q(
-        "SELECT id, role, content, sources FROM ai_messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?",
-        (conv_id, limit),
-    )
-    rows.reverse()  # 倒序取最后 limit 条，翻回 id 升序
-    return [{"role": r["role"], "content": r["content"], "sources": db.jload(r["sources"], [])} for r in rows]
-
-
 def all_messages(conv_id: str) -> list[dict]:
     """会话全部消息（详情用）：按 id 升序，sources 经 jload 还原，created_at 保持 snake_case（camelCase 组装归 service）。"""
     rows = db.q(
@@ -87,6 +78,27 @@ def all_messages(conv_id: str) -> list[dict]:
         }
         for r in rows
     ]
+
+
+def context_state(conv_id: str) -> dict:
+    """会话上下文状态（压缩窗口的输入）：滚动摘要 + 摘要水位线之后的全部消息（id 升序）。
+
+    会话不存在时返回三个空值（summary=None / summary_upto_id=None / messages=[]）。
+    """
+    convs = db.q("SELECT summary, summary_upto_id FROM ai_conversations WHERE id=?", (conv_id,))
+    msgs = db.q("SELECT id, role, content FROM ai_messages WHERE conversation_id=? ORDER BY id ASC", (conv_id,))
+    if not convs:
+        return {"summary": None, "summary_upto_id": None, "messages": []}
+    return {
+        "summary": convs[0]["summary"],
+        "summary_upto_id": convs[0]["summary_upto_id"],
+        "messages": [{"id": r["id"], "role": r["role"], "content": r["content"]} for r in msgs],
+    }
+
+
+def save_summary(conv_id: str, summary: str, upto_id: int) -> None:
+    """落滚动摘要与水位线；压缩不是对话活动，不更新 updated_at（不影响会话排序）。"""
+    db.ex("UPDATE ai_conversations SET summary=?, summary_upto_id=? WHERE id=?", (summary, upto_id, conv_id))
 
 
 def count_conversations(uid: str) -> int:

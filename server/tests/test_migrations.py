@@ -314,3 +314,21 @@ def test_article_detail_column(new_database):
         assert "detail" not in {c["name"] for c in inspector.get_columns("articles")}
     finally:
         engine.dispose()
+
+
+def test_0014_adds_summary_columns_and_downgrades(new_database):
+    new_database()
+    command.upgrade(migrate._cfg(), "0013_ai_conversations")
+    engine = sa.create_engine(config.mysql_database_url())
+    try:
+        before = {c["name"] for c in sa.inspect(engine).get_columns("ai_conversations")}
+        assert not {"summary", "summary_upto_id"} & before
+        command.upgrade(migrate._cfg(), "head")
+        cols = {c["name"]: c for c in sa.inspect(engine).get_columns("ai_conversations")}
+        assert {"summary", "summary_upto_id"} <= cols.keys()
+        assert cols["summary"]["nullable"] and cols["summary_upto_id"]["nullable"]
+        command.downgrade(migrate._cfg(), "0013_ai_conversations")
+        after = {c["name"] for c in sa.inspect(engine).get_columns("ai_conversations")}
+        assert not {"summary", "summary_upto_id"} & after
+    finally:
+        engine.dispose()
